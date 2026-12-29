@@ -1,0 +1,73 @@
+name: Build Lingxi OCR Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+
+      - name: Install Python dependencies and offline OCR models
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+          rapidocr download_models
+          if ($LASTEXITCODE -ne 0) { throw 'RapidOCR model download failed.' }
+          rapidocr check
+          if ($LASTEXITCODE -ne 0) { throw 'RapidOCR model check failed.' }
+
+      - name: Build Windows desktop application
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --name LingxiOCR --collect-all rapidocr --collect-all onnxruntime --collect-all PySide6 --collect-all cv2 --hidden-import onnxruntime.capi.onnxruntime_pybind11_state app.py
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Build EXE installer
+        shell: pwsh
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler not found.' }
+          & $iscc 'installer.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
+
+      - name: Package portable application folder
+        shell: pwsh
+        run: Compress-Archive -Path dist/LingxiOCR -DestinationPath installer/LingxiOCR-Portable-Windows-x64.zip -Force
+
+      - name: Upload installer and portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: LingxiOCR-Windows-x64
+          path: |
+            installer/LingxiOCR-Setup-Windows-x64.exe
+            installer/LingxiOCR-Portable-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release for version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            installer/LingxiOCR-Setup-Windows-x64.exe
+            installer/LingxiOCR-Portable-Windows-x64.zip
